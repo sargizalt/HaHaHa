@@ -58,13 +58,15 @@ async def handle_song(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ALLOWED and msg.from_user.id not in ALLOWED:
         return await msg.reply_text("Sorry, this bot is private.")
 
-    media = msg.audio or msg.document
-    if media is None or (msg.document and not (msg.document.mime_type or "").startswith("audio")):
-        return await msg.reply_text("Please send an audio file.")
+    # Accept anything ffmpeg might be able to read: music, voice notes, videos, or any file.
+    media = msg.audio or msg.voice or msg.video or msg.video_note or msg.document
+    if media is None:
+        return await msg.reply_text("Please send an audio or video file.")
     if media.file_size and media.file_size > 20 * 1024 * 1024:
         return await msg.reply_text("That file is over 20 MB, which is the most Telegram lets bots download.")
 
-    title = (msg.audio.title if msg.audio and msg.audio.title else Path(media.file_name or "song").stem)
+    file_name = getattr(media, "file_name", None)
+    title = (msg.audio.title if msg.audio and msg.audio.title else Path(file_name or "song").stem)
     performer = msg.audio.performer if msg.audio else None
     status = await msg.reply_text("Got it, cooking... 🔥")
 
@@ -83,7 +85,7 @@ async def handle_song(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                           performer=performer, filename=f"{title} - {label}.mp3")
         except Exception as e:
             print("ffmpeg error:", e)
-            return await status.edit_text("Something went wrong processing that file. Try another format (mp3, m4a, wav).")
+            return await status.edit_text("I couldn't read that file as audio. Is it a song or a video with sound?")
 
     await status.edit_text("Done! 🎧")
 
@@ -91,7 +93,9 @@ async def handle_song(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.AUDIO | filters.Document.AUDIO, handle_song))
+    app.add_handler(MessageHandler(
+        filters.AUDIO | filters.VOICE | filters.VIDEO | filters.VIDEO_NOTE | filters.Document.ALL,
+        handle_song))
     app.run_polling()
 
 
