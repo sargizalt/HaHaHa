@@ -1,0 +1,99 @@
+"""
+Telegram bass-boost bot: send a song, get back 3 bass boosted versions
+(normal, sped up, slowed).
+
+SETUP
+  1. Install ffmpeg and:  pip install "python-telegram-bot>=20"
+  2. Talk to @BotFather on Telegram, run /newbot, and copy the token.
+  3. export BOT_TOKEN=your_token_here
+     (optional) export ALLOWED_USERS=12345,67890   # Telegram user IDs allowed to use it
+  4. python bass_bot.py
+  5. Send your bot an audio file (as music or as a file). Max 20 MB: that is
+     Telegram's download limit for bots.
+"""
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+TOKEN = os.environ["BOT_TOKEN"]
+ALLOWED = {int(u) for u in os.environ.get("ALLOWED_USERS", "").split(",") if u.strip()}
+
+# Bass boost: lower the volume a little first so the boost doesn't clip, boost the lows, then limit peaks.
+BASS = "volume=0.8,bass=g=10:f=100:w=0.6,alimiter=limit=0.95"
+
+
+def resample_speed(factor: float) -> str:
+    # Changing the sample rate changes speed AND pitch together (the classic sped up / slowed sound).
+    return f"aresample=44100,asetrate={int(44100 * factor)},aresample=44100"
+
+
+VERSIONS = [
+    ("normal", BASS),
+    ("sped up", f"{resample_speed(1.25)},{BASS}"),
+    ("slowed", f"{resample_speed(0.85)},{BASS}"),
+]
+
+
+async def run_ffmpeg(src: Path, dst: Path, audio_filter: str):
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-y", "-i", str(src), "-vn", "-af", audio_filter,
+        "-c:a", "libmp3lame", "-q:a", "2", str(dst),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode()[-500:])
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Send me a song and I'll send back 3 bass boosted versions: normal, sped up and slowed. 🔊")
+
+
+async def handle_song(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if ALLOWED and msg.from_user.id not in ALLOWED:
+        return await msg.reply_text("Sorry, this bot is private.")
+
+    media = msg.audio or msg.document
+    if media is None or (msg.document and not (msg.document.mime_type or "").startswith("audio")):
+        return await msg.reply_text("Please send an audio file.")
+    if media.file_size and media.file_size > 20 * 1024 * 1024:
+        return await msg.reply_text("That file is over 20 MB, which is the most Telegram lets bots download.")
+
+    title = (msg.audio.title if msg.audio and msg.audio.title else Path(media.file_name or "song").stem)
+    performer = msg.audio.performer if msg.audio else None
+    status = await msg.reply_text("Got it, cooking... 🔥")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        src = tmp / "input"
+        await (await media.get_file()).download_to_drive(src)
+
+        try:
+            for label, flt in VERSIONS:
+                await status.edit_text(f"Making the {label} version...")
+                out = tmp / f"{label.replace(' ', '_')}.mp3"
+                await run_ffmpeg(src, out, flt)
+                with out.open("rb") as f:
+                    await msg.reply_audio(f, title=f"{title} ({label}, bass boosted)",
+                                          performer=performer, filename=f"{title} - {label}.mp3")
+        except Exception as e:
+            print("ffmpeg error:", e)
+            return await status.edit_text("Something went wrong processing that file. Try another format (mp3, m4a, wav).")
+
+    await status.edit_text("Done! 🎧")
+
+
+def main():
+    app = Application.builder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.AUDIO | filters.Document.AUDIO, handle_song))
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
